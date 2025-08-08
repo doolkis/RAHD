@@ -1,0 +1,14 @@
+version: '3.8'
+
+services:
+  rahd:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    container_name: rahd_container
+    volumes:
+      - ..:/app
+    env_file:
+      - ../.env
+    stdin_open: true
+    tty: true
