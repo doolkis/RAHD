@@ -1,0 +1,146 @@
+�# logic/rahd_emotion.py
+from typing import Dict, List
+import re
+
+def evaluate_emotion(text: str) -> Dict:
+    """
+    Bemenet: tetszőleges sztring.
+    Kimenet példa:
+    {
+      "valence":  -1.0..1.0,
+      "arousal":   0.0..1.0,
+      "dominance": 0.0..1.0,
+      "tags": ["harag","feszültség"],
+      "confidence": 0.0..1.0
+    }
+    """
+    # --- Egyszerű lexikonok (HU + EN), O(1) lookup ---
+    pos_words_hu = {
+        "imádom","szeretem","remek","nagyszerű","szuper","pozitív","boldog","elégedett",
+        "öröm","örömteli","jó","kiváló","fantasztikus","nagyonjó","büszke",
+        "energiával","motivált","gyors","nagyon jó","csodás"
+    }
+    pos_words_en = {
+        "love","great","excellent","awesome","good","amazing","happy","joy","glad",
+        "fast","fantastic","wonderful","positive"
+    }
+    neg_words_hu = {
+        "borzalmas","rossz","negatív","szomorú","csalódott","dühös","harag","félek",
+        "aggódom","aggodalom","rosszul","frusztrált","bánat","gyenge","utálom","kudarc"
+    }
+    neg_words_en = {
+        "bad","terrible","awful","sad","angry","hate","worried","worry","concerned",
+        "disappointed","frustrated","wrong","worse","horrible"
+    }
+    arousal_high = {
+        "energiával","izgatott","dühös","félek","aggódom","feszültség","harag","pánik",
+        "excited","angry","furious","worried","panic","anxious","thrilled"
+    }
+    arousal_low = {"nyugodt","csendes","laza","higgadt","kiegyensúlyozott",
+                   "calm","relaxed","quiet","peaceful"}
+    dominance_high = {
+        "kontrollban","biztos","magabiztos","irányítom","uralom","kézben","kézben tartom",
+        "confident","in control","dominant","assured","certain"
+    }
+    dominance_low = {
+        "bizonytalan","félek","aggódom","tehetetlen","elveszett","nem tudom",
+        "uncertain","unsure","worried","afraid","helpless","doubt"
+    }
+
+    tag_map = [
+        ("öröm", {"imádom","szeretem","boldog","öröm","love","happy","joy","great","awesome","fantastic","wonderful"}),
+        ("energia", {"energiával","izgatott","excited","thrilled"}),
+        ("harag", {"dühös","harag","angry","furious","hate"}),
+        ("szomorúság", {"szomorú","bánat","sad"}),
+        ("csalódás", {"csalódott","disappointed"}),
+        ("aggodalom", {"aggódom","aggodalom","worried","worry","concerned","afraid","anxious"}),
+        ("nyugalom", {"nyugodt","calm","relaxed","peaceful"}),
+        ("bizonytalanság", {"bizonytalan","uncertain","unsure","doubt"}),
+        ("pozitív", {"pozitív","great","good","excellent","amazing"}),
+        ("negatív", {"negatív","bad","terrible","awful","horrible"}),
+        ("sebesség", {"gyors","fast"}),
+    ]
+
+    # --- Tokenizálás: egyszerű, O(n) ---
+    text_l = text.lower()
+    tokens = re.findall(r"\w+", text_l, flags=re.UNICODE)
+
+    # --- Számlálók ---
+    pos = neg = 0
+    ar = dom = 0.0
+
+    def contains_phrase(phrase: str) -> bool:
+        return phrase in text_l
+
+    pos_set = pos_words_hu | pos_words_en
+    neg_set = neg_words_hu | neg_words_en
+
+    for t in tokens:
+        if t in pos_set: pos += 1
+        if t in neg_set: neg += 1
+        if t in arousal_high: ar += 1
+        if t in arousal_low:  ar -= 1
+        if t in dominance_high: dom += 1
+        if t in dominance_low:  dom -= 1
+
+    # Kifejezések (pl. "in control", "kézben tartom")
+    for ph in dominance_high:
+        if " " in ph and contains_phrase(ph): dom += 1
+    for ph in dominance_low:
+        if " " in ph and contains_phrase(ph): dom -= 1
+
+    # --- Valence ---
+    total_pn = pos + neg
+    if total_pn == 0:
+        valence = 0.0
+    else:
+        valence = (pos - neg) / total_pn
+        valence = max(-1.0, min(1.0, valence))
+
+    # --- Arousal ---
+    ar_count = sum(1 for t in tokens if (t in arousal_high or t in arousal_low))
+    if ar_count == 0:
+        arousal = 0.5
+    else:
+        # ar ∈ [-ar_count, ar_count] → [0..1]
+        arousal = 0.5 + (ar / (2 * max(1, ar_count)))
+        arousal = max(0.0, min(1.0, arousal))
+
+    # --- Dominance ---
+    dom_count = sum(1 for t in tokens if (t in dominance_high or t in dominance_low))
+    for ph in list(dominance_high | dominance_low):
+        if " " in ph and contains_phrase(ph):
+            dom_count += 1
+    if dom_count == 0:
+        dominance = 0.5
+    else:
+        dominance = 0.5 + (dom / (2 * max(1, dom_count)))
+        dominance = max(0.0, min(1.0, dominance))
+
+    # --- Címkék ---
+    found_tags: List[str] = []
+    for name, lex in tag_map:
+        if any(((w in tokens) or (" " in w and contains_phrase(w))) for w in lex):
+            found_tags.append(name)
+
+    if not found_tags:
+        if valence > 0.15:
+            found_tags.append("pozitív")
+        elif valence < -0.15:
+            found_tags.append("negatív")
+        else:
+            found_tags.append("semleges")
+
+    found_tags = found_tags[:5] if found_tags else ["semleges"]
+
+    # --- Magabiztosság ---
+    cues = total_pn + ar_count + dom_count
+    confidence = min(1.0, 0.3 + 0.15 * cues)
+
+    return {
+        "valence": round(float(valence), 4),
+        "arousal": round(float(arousal), 4),
+        "dominance": round(float(dominance), 4),
+        "tags": found_tags,
+        "confidence": round(float(confidence), 4),
+    }
